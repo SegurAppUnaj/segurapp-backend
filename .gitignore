@@ -1,0 +1,15 @@
+# Build
+bin/
+obj/
+
+# Logs
+logs/
+
+# Configuración local con datos sensibles
+appsettings.Development.json
+firebase-credentials.json
+
+# User-specific files
+*.user
+*.suo
+.vs/
