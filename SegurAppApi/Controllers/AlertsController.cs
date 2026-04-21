@@ -4,6 +4,7 @@ using Microsoft.EntityFrameworkCore;
 using SegurAppApi.Data;
 using SegurAppApi.DTOs;
 using SegurAppApi.Entities;
+using SegurAppApi.Helpers;
 using SegurAppApi.Services;
 using System.Security.Claims;
 
@@ -28,7 +29,7 @@ public class AlertsController(SegurAppDbContext db, IFcmService fcmService) : Co
     ///     POST /api/alerts
     ///     Authorization: Bearer {token}
     ///     {
-    ///       "word": "auxilio",
+    ///       "word": "ayuda",
     ///       "userLat": -34.6151,
     ///       "userLng": -58.4333
     ///     }
@@ -55,9 +56,16 @@ public class AlertsController(SegurAppDbContext db, IFcmService fcmService) : Co
     {
         var userId = GetUserId();
 
-        var keyword = await db.Keywords
+        var normalized = KeywordWordNormalizer.Normalize(request.Word);
+        if (string.IsNullOrEmpty(normalized))
+            return BadRequest(new { message = "La palabra clave no puede estar vacía." });
+
+        var keywords = await db.Keywords.AsNoTracking()
             .Include(k => k.Contact)
-            .FirstOrDefaultAsync(k => k.UserId == userId && k.Word == request.Word);
+            .Where(k => k.UserId == userId)
+            .ToListAsync();
+
+        var keyword = keywords.FirstOrDefault(k => KeywordWordNormalizer.Normalize(k.Word) == normalized);
 
         if (keyword is null)
             return NotFound(new { message = "Keyword no encontrada para este usuario." });

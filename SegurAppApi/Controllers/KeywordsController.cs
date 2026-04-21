@@ -4,6 +4,7 @@ using Microsoft.EntityFrameworkCore;
 using SegurAppApi.Data;
 using SegurAppApi.DTOs;
 using SegurAppApi.Entities;
+using SegurAppApi.Helpers;
 using System.Security.Claims;
 
 namespace SegurAppApi.Controllers;
@@ -30,7 +31,7 @@ public class KeywordsController(SegurAppDbContext db) : ControllerBase
     ///     [
     ///       {
     ///         "id": 2,
-    ///         "word": "auxilio",
+    ///         "word": "Ayuda",
     ///         "contactId": 10,
     ///         "contactName": "Maria Gomez"
     ///       }
@@ -64,13 +65,14 @@ public class KeywordsController(SegurAppDbContext db) : ControllerBase
     /// Reglas de negocio:
     /// - Maximo 3 keywords por usuario.
     /// - El contacto debe pertenecer al usuario autenticado.
+    /// - La palabra es libre (por ejemplo Ayuda, Auxilio, Emergencia); no se distingue mayusculas al detectar duplicados ni al disparar alertas.
     ///
     /// Ejemplo de request:
     ///
     ///     POST /api/keywords
     ///     Authorization: Bearer {token}
     ///     {
-    ///       "word": "auxilio",
+    ///       "word": "Auxilio",
     ///       "contactId": 10
     ///     }
     ///
@@ -78,7 +80,7 @@ public class KeywordsController(SegurAppDbContext db) : ControllerBase
     ///
     ///     {
     ///       "id": 20,
-    ///       "word": "auxilio",
+    ///       "word": "Auxilio",
     ///       "contactId": 10
     ///     }
     /// </remarks>
@@ -90,9 +92,20 @@ public class KeywordsController(SegurAppDbContext db) : ControllerBase
     {
         var userId = GetUserId();
 
+        var normalized = KeywordWordNormalizer.Normalize(request.Word);
+        if (string.IsNullOrEmpty(normalized))
+            return BadRequest(new { message = "La palabra clave no puede estar vacía." });
+
         var count = await db.Keywords.CountAsync(k => k.UserId == userId);
         if (count >= 3)
             return BadRequest(new { message = "No podés tener más de 3 keywords." });
+
+        var existingWords = await db.Keywords.AsNoTracking()
+            .Where(k => k.UserId == userId)
+            .Select(k => k.Word)
+            .ToListAsync();
+        if (existingWords.Exists(w => KeywordWordNormalizer.Normalize(w) == normalized))
+            return BadRequest(new { message = "Ya tenés una palabra clave equivalente (misma frase, sin distinguir mayúsculas)." });
 
         var contactBelongsToUser = await db.EmergencyContacts
             .AnyAsync(c => c.Id == request.ContactId && c.UserId == userId);
@@ -103,7 +116,7 @@ public class KeywordsController(SegurAppDbContext db) : ControllerBase
         var keyword = new Keyword
         {
             UserId = userId,
-            Word = request.Word,
+            Word = request.Word.Trim(),
             ContactId = request.ContactId
         };
 
@@ -111,6 +124,60 @@ public class KeywordsController(SegurAppDbContext db) : ControllerBase
         await db.SaveChangesAsync();
 
         return StatusCode(201, new { keyword.Id, keyword.Word, keyword.ContactId });
+    }
+
+    /// <summary>
+    /// Actualiza la palabra clave y/o el contacto asociado de una keyword existente.
+    /// </summary>
+    /// <remarks>
+    /// La palabra puede ser cualquier texto personalizado (por ejemplo Emergencia, Ayuda). La coincidencia al disparar alertas no distingue mayusculas.
+    ///
+    /// Ejemplo de request:
+    ///
+    ///     PUT /api/keywords/20
+    ///     Authorization: Bearer {token}
+    ///     {
+    ///       "word": "Emergencia",
+    ///       "contactId": 10
+    ///     }
+    /// </remarks>
+    [HttpPut("{id}")]
+    [ProducesResponseType(StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
+    public async Task<IActionResult> UpdateKeyword(int id, [FromBody] CreateKeywordRequest request)
+    {
+        var userId = GetUserId();
+
+        var normalized = KeywordWordNormalizer.Normalize(request.Word);
+        if (string.IsNullOrEmpty(normalized))
+            return BadRequest(new { message = "La palabra clave no puede estar vacía." });
+
+        var keyword = await db.Keywords
+            .FirstOrDefaultAsync(k => k.Id == id && k.UserId == userId);
+
+        if (keyword is null)
+            return NotFound(new { message = "Keyword no encontrada." });
+
+        var otherWords = await db.Keywords
+            .Where(k => k.UserId == userId && k.Id != id)
+            .Select(k => k.Word)
+            .ToListAsync();
+        if (otherWords.Exists(w => KeywordWordNormalizer.Normalize(w) == normalized))
+            return BadRequest(new { message = "Ya tenés otra palabra clave equivalente (misma frase, sin distinguir mayúsculas)." });
+
+        var contactBelongsToUser = await db.EmergencyContacts
+            .AnyAsync(c => c.Id == request.ContactId && c.UserId == userId);
+
+        if (!contactBelongsToUser)
+            return BadRequest(new { message = "El contacto no pertenece al usuario." });
+
+        keyword.Word = request.Word.Trim();
+        keyword.ContactId = request.ContactId;
+        await db.SaveChangesAsync();
+
+        return Ok(new { keyword.Id, keyword.Word, keyword.ContactId });
     }
 
     /// <summary>

@@ -5,10 +5,11 @@ namespace SegurAppApi.DTOs;
 public class CreateAlertRequest
 {
     /// <summary>
-    /// Keyword detectada para disparar la alerta.
+    /// Palabra clave pronunciada o detectada; debe coincidir con una keyword configurada (sin distinguir mayusculas).
     /// </summary>
-    /// <example>auxilio</example>
+    /// <example>Emergencia</example>
     [Required]
+    [StringLength(100, MinimumLength = 1)]
     public required string Word { get; init; }
 
     /// <summary>

@@ -5,10 +5,11 @@ namespace SegurAppApi.DTOs;
 public class CreateKeywordRequest
 {
     /// <summary>
-    /// Palabra clave para activar una alerta.
+    /// Palabra clave personalizada para activar una alerta (cualquier texto corto, por ejemplo Ayuda, Auxilio o Emergencia).
     /// </summary>
-    /// <example>auxilio</example>
+    /// <example>Ayuda</example>
     [Required]
+    [StringLength(100, MinimumLength = 1)]
     public required string Word { get; init; }
 
     /// <summary>
