@@ -11,24 +11,39 @@ namespace SegurAppApi.Controllers;
 [ApiController]
 [Route("api/keywords")]
 [Authorize]
-public class KeywordsController : ControllerBase
+public class KeywordsController(SegurAppDbContext db) : ControllerBase
 {
-    private readonly SegurAppDbContext _db;
-
-    public KeywordsController(SegurAppDbContext db)
-    {
-        _db = db;
-    }
-
     private int GetUserId() =>
         int.Parse(User.FindFirstValue("userId")!);
 
+    /// <summary>
+    /// Lista las keywords configuradas por el usuario autenticado.
+    /// </summary>
+    /// <remarks>
+    /// Ejemplo de request:
+    ///
+    ///     GET /api/keywords
+    ///     Authorization: Bearer {token}
+    ///
+    /// Ejemplo de response (200):
+    ///
+    ///     [
+    ///       {
+    ///         "id": 2,
+    ///         "word": "auxilio",
+    ///         "contactId": 10,
+    ///         "contactName": "Maria Gomez"
+    ///       }
+    ///     ]
+    /// </remarks>
     [HttpGet]
+    [ProducesResponseType(StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status401Unauthorized)]
     public async Task<IActionResult> GetKeywords()
     {
         var userId = GetUserId();
 
-        var keywords = await _db.Keywords
+        var keywords = await db.Keywords
             .Where(k => k.UserId == userId)
             .Select(k => new
             {
@@ -42,16 +57,44 @@ public class KeywordsController : ControllerBase
         return Ok(keywords);
     }
 
+    /// <summary>
+    /// Crea una keyword asociada a un contacto de emergencia.
+    /// </summary>
+    /// <remarks>
+    /// Reglas de negocio:
+    /// - Maximo 3 keywords por usuario.
+    /// - El contacto debe pertenecer al usuario autenticado.
+    ///
+    /// Ejemplo de request:
+    ///
+    ///     POST /api/keywords
+    ///     Authorization: Bearer {token}
+    ///     {
+    ///       "word": "auxilio",
+    ///       "contactId": 10
+    ///     }
+    ///
+    /// Ejemplo de response (201):
+    ///
+    ///     {
+    ///       "id": 20,
+    ///       "word": "auxilio",
+    ///       "contactId": 10
+    ///     }
+    /// </remarks>
     [HttpPost]
+    [ProducesResponseType(StatusCodes.Status201Created)]
+    [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(StatusCodes.Status401Unauthorized)]
     public async Task<IActionResult> CreateKeyword([FromBody] CreateKeywordRequest request)
     {
         var userId = GetUserId();
 
-        var count = await _db.Keywords.CountAsync(k => k.UserId == userId);
+        var count = await db.Keywords.CountAsync(k => k.UserId == userId);
         if (count >= 3)
             return BadRequest(new { message = "No podés tener más de 3 keywords." });
 
-        var contactBelongsToUser = await _db.EmergencyContacts
+        var contactBelongsToUser = await db.EmergencyContacts
             .AnyAsync(c => c.Id == request.ContactId && c.UserId == userId);
 
         if (!contactBelongsToUser)
@@ -64,25 +107,39 @@ public class KeywordsController : ControllerBase
             ContactId = request.ContactId
         };
 
-        _db.Keywords.Add(keyword);
-        await _db.SaveChangesAsync();
+        db.Keywords.Add(keyword);
+        await db.SaveChangesAsync();
 
         return StatusCode(201, new { keyword.Id, keyword.Word, keyword.ContactId });
     }
 
+    /// <summary>
+    /// Elimina una keyword del usuario autenticado.
+    /// </summary>
+    /// <remarks>
+    /// Ejemplo de request:
+    ///
+    ///     DELETE /api/keywords/20
+    ///     Authorization: Bearer {token}
+    ///
+    /// Ejemplo de response (204): sin contenido.
+    /// </remarks>
     [HttpDelete("{id}")]
+    [ProducesResponseType(StatusCodes.Status204NoContent)]
+    [ProducesResponseType(StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
     public async Task<IActionResult> DeleteKeyword(int id)
     {
         var userId = GetUserId();
 
-        var keyword = await _db.Keywords
+        var keyword = await db.Keywords
             .FirstOrDefaultAsync(k => k.Id == id && k.UserId == userId);
 
         if (keyword is null)
             return NotFound(new { message = "Keyword no encontrada." });
 
-        _db.Keywords.Remove(keyword);
-        await _db.SaveChangesAsync();
+        db.Keywords.Remove(keyword);
+        await db.SaveChangesAsync();
 
         return NoContent();
     }
