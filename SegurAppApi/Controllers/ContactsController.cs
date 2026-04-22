@@ -11,24 +11,40 @@ namespace SegurAppApi.Controllers;
 [ApiController]
 [Route("api/contacts")]
 [Authorize]
-public class ContactsController : ControllerBase
+public class ContactsController(SegurAppDbContext db) : ControllerBase
 {
-    private readonly SegurAppDbContext _db;
-
-    public ContactsController(SegurAppDbContext db)
-    {
-        _db = db;
-    }
-
     private int GetUserId() =>
         int.Parse(User.FindFirstValue("userId")!);
 
+    /// <summary>
+    /// Obtiene los contactos de emergencia del usuario autenticado.
+    /// </summary>
+    /// <remarks>
+    /// Ejemplo de request:
+    ///
+    ///     GET /api/contacts
+    ///     Authorization: Bearer {token}
+    ///
+    /// Ejemplo de response (200):
+    ///
+    ///     [
+    ///       {
+    ///         "id": 1,
+    ///         "name": "Maria Gomez",
+    ///         "phone": "+5491166677788",
+    ///         "lat": -34.6037,
+    ///         "lng": -58.3816
+    ///       }
+    ///     ]
+    /// </remarks>
     [HttpGet]
+    [ProducesResponseType(StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status401Unauthorized)]
     public async Task<IActionResult> GetContacts()
     {
         var userId = GetUserId();
 
-        var contacts = await _db.EmergencyContacts
+        var contacts = await db.EmergencyContacts
             .Where(c => c.UserId == userId)
             .Select(c => new
             {
@@ -43,7 +59,35 @@ public class ContactsController : ControllerBase
         return Ok(contacts);
     }
 
+    /// <summary>
+    /// Crea un nuevo contacto de emergencia para el usuario autenticado.
+    /// </summary>
+    /// <remarks>
+    /// Ejemplo de request:
+    ///
+    ///     POST /api/contacts
+    ///     Authorization: Bearer {token}
+    ///     {
+    ///       "name": "Maria Gomez",
+    ///       "phone": "+5491166677788",
+    ///       "lat": -34.6037,
+    ///       "lng": -58.3816
+    ///     }
+    ///
+    /// Ejemplo de response (201):
+    ///
+    ///     {
+    ///       "id": 10,
+    ///       "name": "Maria Gomez",
+    ///       "phone": "+5491166677788",
+    ///       "lat": -34.6037,
+    ///       "lng": -58.3816
+    ///     }
+    /// </remarks>
     [HttpPost]
+    [ProducesResponseType(StatusCodes.Status201Created)]
+    [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(StatusCodes.Status401Unauthorized)]
     public async Task<IActionResult> CreateContact([FromBody] CreateContactRequest request)
     {
         var userId = GetUserId();
@@ -57,8 +101,8 @@ public class ContactsController : ControllerBase
             Lng = request.Lng
         };
 
-        _db.EmergencyContacts.Add(contact);
-        await _db.SaveChangesAsync();
+        db.EmergencyContacts.Add(contact);
+        await db.SaveChangesAsync();
 
         return StatusCode(201, new { contact.Id, contact.Name, contact.Phone, contact.Lat, contact.Lng });
     }
