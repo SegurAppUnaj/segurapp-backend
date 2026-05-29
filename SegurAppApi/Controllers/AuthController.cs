@@ -1,4 +1,5 @@
 using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc;
 using SegurAppApi.DTOs;
 using SegurAppApi.Services;
@@ -75,5 +76,36 @@ public class AuthController(IAuthService authService) : ControllerBase
             return Unauthorized(new { message = "Credenciales inválidas." });
 
         return Ok(new { token });
+    }
+
+    [HttpPost("forgot-password")]
+    [ProducesResponseType(StatusCodes.Status200OK)]
+    public async Task<IActionResult> ForgotPassword([FromBody] ForgotPasswordRequest request, [FromServices] IWebHostEnvironment env)
+    {
+        var token = await authService.CreatePasswordResetTokenAsync(request.Email);
+
+        if (env.IsDevelopment() && token is not null)
+        {
+            return Ok(new
+            {
+                message = "Token de recuperación generado (solo desarrollo).",
+                resetToken = token
+            });
+        }
+
+        return Ok(new { message = "Si el email está registrado, recibirás instrucciones para restablecer tu contraseña." });
+    }
+
+    [HttpPost("reset-password")]
+    [ProducesResponseType(StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    public async Task<IActionResult> ResetPassword([FromBody] ResetPasswordRequest request)
+    {
+        var success = await authService.ResetPasswordAsync(request.Email, request.ResetToken, request.NewPassword);
+
+        if (!success)
+            return BadRequest(new { message = "Token inválido o expirado." });
+
+        return Ok(new { message = "Contraseña actualizada correctamente." });
     }
 }

@@ -106,4 +106,51 @@ public class ContactsController(SegurAppDbContext db) : ControllerBase
 
         return StatusCode(201, new { contact.Id, contact.Name, contact.Phone, contact.Lat, contact.Lng });
     }
+
+    [HttpPut("{id}")]
+    [ProducesResponseType(StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
+    public async Task<IActionResult> UpdateContact(int id, [FromBody] CreateContactRequest request)
+    {
+        var userId = GetUserId();
+
+        var contact = await db.EmergencyContacts
+            .FirstOrDefaultAsync(c => c.Id == id && c.UserId == userId);
+
+        if (contact is null)
+            return NotFound(new { message = "Contacto no encontrado." });
+
+        contact.Name = request.Name;
+        contact.Phone = request.Phone;
+        contact.Lat = request.Lat;
+        contact.Lng = request.Lng;
+        await db.SaveChangesAsync();
+
+        return Ok(new { contact.Id, contact.Name, contact.Phone, contact.Lat, contact.Lng });
+    }
+
+    [HttpDelete("{id}")]
+    [ProducesResponseType(StatusCodes.Status204NoContent)]
+    [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
+    public async Task<IActionResult> DeleteContact(int id)
+    {
+        var userId = GetUserId();
+
+        var contact = await db.EmergencyContacts
+            .FirstOrDefaultAsync(c => c.Id == id && c.UserId == userId);
+
+        if (contact is null)
+            return NotFound(new { message = "Contacto no encontrado." });
+
+        var hasKeywords = await db.Keywords.AnyAsync(k => k.ContactId == id && k.UserId == userId);
+        if (hasKeywords)
+            return BadRequest(new { message = "No podés eliminar un contacto que tiene palabras clave asignadas. Eliminá las palabras primero." });
+
+        db.EmergencyContacts.Remove(contact);
+        await db.SaveChangesAsync();
+
+        return NoContent();
+    }
 }

@@ -1,33 +1,60 @@
 using Microsoft.AspNetCore.Authentication.JwtBearer;
+using Microsoft.AspNetCore.HttpOverrides;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.IdentityModel.Tokens;
 using Microsoft.OpenApi.Models;
 using SegurAppApi.Data;
+using SegurAppApi.Helpers;
 using SegurAppApi.Services;
 using Serilog;
 using System.Text;
 using System.Reflection;
 
-Log.Logger = new LoggerConfiguration()
-    .MinimumLevel.Information()
-    .WriteTo.Console()
-    .WriteTo.File("logs/log-.txt", rollingInterval: RollingInterval.Day)
-    .CreateLogger();
-
 var builder = WebApplication.CreateBuilder(args);
 
+var port = Environment.GetEnvironmentVariable("PORT");
+if (!string.IsNullOrWhiteSpace(port))
+    builder.WebHost.UseUrls($"http://0.0.0.0:{port}");
+
+var loggerConfig = new LoggerConfiguration()
+    .MinimumLevel.Information()
+    .WriteTo.Console();
+
+if (builder.Environment.IsDevelopment())
+    loggerConfig = loggerConfig.WriteTo.File("logs/log-.txt", rollingInterval: RollingInterval.Day);
+
+Log.Logger = loggerConfig.CreateLogger();
 builder.Host.UseSerilog();
 
+var connectionString = builder.Configuration.GetConnectionString("DefaultConnection");
+if (string.IsNullOrWhiteSpace(connectionString) && !builder.Environment.IsDevelopment())
+    throw new InvalidOperationException("ConnectionStrings:DefaultConnection debe configurarse en producción.");
+
 builder.Services.AddDbContext<SegurAppDbContext>(options =>
-    options.UseSqlServer(builder.Configuration.GetConnectionString("DefaultConnection")));
+    options.UseNpgsql(connectionString));
 
 builder.Services.AddControllers();
 
 builder.Services.AddScoped<IAuthService, AuthService>();
-builder.Services.AddSingleton<IFcmService, FcmService>();
+builder.Services.AddScoped<IUserService, UserService>();
+
+if (FirebaseCredentialHelper.TryLoad(builder.Configuration) is not null)
+{
+    builder.Services.AddSingleton<IFcmService, FcmService>();
+    Log.Information("FCM habilitado.");
+}
+else
+{
+    builder.Services.AddSingleton<IFcmService, NoOpFcmService>();
+    Log.Warning("FCM deshabilitado. Configurá Firebase:CredentialsJson o firebase-credentials.json.");
+}
 
 var jwtSection = builder.Configuration.GetSection("Jwt");
-var key = Encoding.UTF8.GetBytes(jwtSection["Key"]!);
+var jwtKey = jwtSection["Key"];
+if (string.IsNullOrWhiteSpace(jwtKey) && !builder.Environment.IsDevelopment())
+    throw new InvalidOperationException("Jwt:Key debe configurarse en producción.");
+
+var key = Encoding.UTF8.GetBytes(jwtKey ?? "SegurApp_Dev_Secret_Key_Min32Chars!!");
 
 builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
     .AddJwtBearer(options =>
@@ -48,6 +75,16 @@ builder.Services.AddCors(options =>
 {
     options.AddPolicy("AllowFrontend", policy =>
     {
+        var configuredOrigins = builder.Configuration["Cors:Origins"];
+        if (!string.IsNullOrWhiteSpace(configuredOrigins))
+        {
+            policy.WithOrigins(configuredOrigins.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+                .WithMethods("GET", "POST", "PUT", "DELETE")
+                .WithHeaders("Authorization", "Content-Type")
+                .AllowCredentials();
+            return;
+        }
+
         policy
             .WithOrigins(
                 "http://localhost:3000",
@@ -68,7 +105,8 @@ builder.Services.AddSwaggerGen(options =>
     options.SwaggerDoc("v1", new OpenApiInfo { Title = "SegurApp API", Version = "v1" });
     var xmlFile = $"{Assembly.GetExecutingAssembly().GetName().Name}.xml";
     var xmlPath = Path.Combine(AppContext.BaseDirectory, xmlFile);
-    options.IncludeXmlComments(xmlPath);
+    if (File.Exists(xmlPath))
+        options.IncludeXmlComments(xmlPath);
 
     options.AddSecurityDefinition("Bearer", new OpenApiSecurityScheme
     {
@@ -94,7 +132,18 @@ builder.Services.AddSwaggerGen(options =>
 
 var app = builder.Build();
 
-if (app.Environment.IsDevelopment())
+if (!app.Environment.IsDevelopment())
+{
+    app.UseForwardedHeaders(new ForwardedHeadersOptions
+    {
+        ForwardedHeaders = ForwardedHeaders.XForwardedFor | ForwardedHeaders.XForwardedProto
+    });
+}
+
+var showSwagger = app.Environment.IsDevelopment()
+    || builder.Configuration.GetValue("ShowSwagger", false);
+
+if (showSwagger)
 {
     app.UseSwagger();
     app.UseSwaggerUI(options =>
@@ -104,7 +153,8 @@ if (app.Environment.IsDevelopment())
     });
 }
 
-app.UseHttpsRedirection();
+if (app.Environment.IsDevelopment())
+    app.UseHttpsRedirection();
 
 app.UseCors("AllowFrontend");
 
@@ -112,5 +162,14 @@ app.UseAuthentication();
 app.UseAuthorization();
 
 app.MapControllers().RequireAuthorization();
+
+var runMigrations = builder.Configuration.GetValue("RunMigrations", true);
+if (runMigrations && !string.IsNullOrWhiteSpace(connectionString))
+{
+    using var scope = app.Services.CreateScope();
+    var db = scope.ServiceProvider.GetRequiredService<SegurAppDbContext>();
+    db.Database.Migrate();
+    Log.Information("Migraciones de base de datos aplicadas.");
+}
 
 app.Run();

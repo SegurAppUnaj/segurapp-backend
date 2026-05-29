@@ -14,6 +14,7 @@ public class SegurAppDbContext : DbContext
     public DbSet<Keyword> Keywords => Set<Keyword>();
     public DbSet<AlertHistory> AlertHistories => Set<AlertHistory>();
     public DbSet<DeviceToken> DeviceTokens => Set<DeviceToken>();
+    public DbSet<PasswordResetToken> PasswordResetTokens => Set<PasswordResetToken>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -69,6 +70,16 @@ public class SegurAppDbContext : DbContext
              .OnDelete(DeleteBehavior.Cascade);
             e.Property(d => d.Token).IsRequired();
             e.Property(d => d.Platform).HasMaxLength(20);
+        });
+
+        modelBuilder.Entity<PasswordResetToken>(e =>
+        {
+            e.HasOne(p => p.User)
+             .WithMany(u => u.PasswordResetTokens)
+             .HasForeignKey(p => p.UserId)
+             .OnDelete(DeleteBehavior.Cascade);
+            e.Property(p => p.Token).HasMaxLength(64).IsRequired();
+            e.HasIndex(p => p.Token);
         });
     }
 }

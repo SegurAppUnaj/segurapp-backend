@@ -71,4 +71,43 @@ public class AuthService : IAuthService
 
         return new JwtSecurityTokenHandler().WriteToken(token);
     }
+
+    public async Task<string?> CreatePasswordResetTokenAsync(string email)
+    {
+        var user = await _db.Users.FirstOrDefaultAsync(u => u.Email == email.Trim());
+        if (user is null)
+            return null;
+
+        var token = Convert.ToHexString(Guid.NewGuid().ToByteArray())[..32].ToLowerInvariant();
+
+        _db.PasswordResetTokens.Add(new Entities.PasswordResetToken
+        {
+            UserId = user.Id,
+            Token = token,
+            ExpiresAt = DateTime.UtcNow.AddHours(1),
+            Used = false
+        });
+        await _db.SaveChangesAsync();
+        return token;
+    }
+
+    public async Task<bool> ResetPasswordAsync(string email, string resetToken, string newPassword)
+    {
+        var user = await _db.Users.FirstOrDefaultAsync(u => u.Email == email.Trim());
+        if (user is null)
+            return false;
+
+        var reset = await _db.PasswordResetTokens
+            .Where(p => p.UserId == user.Id && p.Token == resetToken.Trim() && !p.Used && p.ExpiresAt > DateTime.UtcNow)
+            .OrderByDescending(p => p.Id)
+            .FirstOrDefaultAsync();
+
+        if (reset is null)
+            return false;
+
+        user.PasswordHash = BCrypt.Net.BCrypt.HashPassword(newPassword);
+        reset.Used = true;
+        await _db.SaveChangesAsync();
+        return true;
+    }
 }
