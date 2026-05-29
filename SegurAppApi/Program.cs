@@ -10,6 +10,9 @@ using Serilog;
 using System.Text;
 using System.Reflection;
 
+// Render no enruta IPv6 hacia Supabase; forzar IPv4 evita "Network is unreachable".
+Environment.SetEnvironmentVariable("DOTNET_SYSTEM_NET_DISABLEIPV6", "1");
+
 var builder = WebApplication.CreateBuilder(args);
 
 var port = Environment.GetEnvironmentVariable("PORT");

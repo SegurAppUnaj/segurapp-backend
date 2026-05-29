@@ -9,6 +9,8 @@ services:
     envVars:
       - key: ASPNETCORE_ENVIRONMENT
         value: Production
+      - key: DOTNET_SYSTEM_NET_DISABLEIPV6
+        value: "1"
       - key: RunMigrations
         value: "true"
       - key: ShowSwagger
