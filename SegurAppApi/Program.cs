@@ -10,9 +10,6 @@ using Serilog;
 using System.Text;
 using System.Reflection;
 
-// Render no enruta IPv6 hacia Supabase; forzar IPv4 evita "Network is unreachable".
-Environment.SetEnvironmentVariable("DOTNET_SYSTEM_NET_DISABLEIPV6", "1");
-
 var builder = WebApplication.CreateBuilder(args);
 
 var port = Environment.GetEnvironmentVariable("PORT");
@@ -32,6 +29,15 @@ builder.Host.UseSerilog();
 var connectionString = builder.Configuration.GetConnectionString("DefaultConnection");
 if (string.IsNullOrWhiteSpace(connectionString) && !builder.Environment.IsDevelopment())
     throw new InvalidOperationException("ConnectionStrings:DefaultConnection debe configurarse en producción.");
+
+if (!builder.Environment.IsDevelopment()
+    && connectionString?.Contains("db.", StringComparison.OrdinalIgnoreCase) == true
+    && connectionString.Contains(".supabase.co", StringComparison.OrdinalIgnoreCase)
+    && !connectionString.Contains("pooler.supabase.com", StringComparison.OrdinalIgnoreCase))
+{
+    Log.Warning(
+        "Usás el host directo db.*.supabase.co (solo IPv6). Render requiere el Session pooler (aws-0-REGION.pooler.supabase.com).");
+}
 
 builder.Services.AddDbContext<SegurAppDbContext>(options =>
     options.UseNpgsql(connectionString));
