@@ -12,4 +12,6 @@ public class User
     public ICollection<Keyword> Keywords { get; set; } = [];
     public ICollection<AlertHistory> AlertHistories { get; set; } = [];
     public ICollection<DeviceToken> DeviceTokens { get; set; } = [];
+    public ICollection<PasswordResetToken> PasswordResetTokens { get; set; } = [];
+    public ICollection<SafeZone> SafeZones { get; set; } = [];
 }

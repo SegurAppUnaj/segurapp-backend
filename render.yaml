@@ -1,0 +1,29 @@
+services:
+  - type: web
+    name: segurapp-api
+    runtime: docker
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    plan: free
+    healthCheckPath: /health
+    envVars:
+      - key: ASPNETCORE_ENVIRONMENT
+        value: Production
+      - key: RunMigrations
+        value: "true"
+      - key: ShowSwagger
+        value: "true"
+      - key: Jwt__Issuer
+        value: SegurApp
+      - key: Jwt__Audience
+        value: SegurAppUsers
+      - key: Jwt__ExpiresInMinutes
+        value: "60"
+      - key: ConnectionStrings__DefaultConnection
+        sync: false
+      - key: Jwt__Key
+        generateValue: true
+      - key: Firebase__CredentialsJson
+        sync: false
+      - key: Cors__Origins
+        sync: false

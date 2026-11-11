@@ -1,30 +1,41 @@
 using FirebaseAdmin;
 using FirebaseAdmin.Messaging;
-using Google.Apis.Auth.OAuth2;
+using SegurAppApi.Helpers;
 
 namespace SegurAppApi.Services;
 
 public class FcmService : IFcmService
 {
+    private const string AndroidChannelId = "segurapp-alerts";
     private readonly ILogger<FcmService> _logger;
 
     public FcmService(IConfiguration config, ILogger<FcmService> logger)
     {
         _logger = logger;
 
-        if (FirebaseApp.DefaultInstance is null)
-        {
-            var credentialPath = config["Firebase:CredentialPath"]!;
+        if (FirebaseApp.DefaultInstance is not null)
+            return;
 
-            FirebaseApp.Create(new AppOptions
-            {
-                Credential = GoogleCredential.FromFile(credentialPath)
-            });
-        }
+        var credential = FirebaseCredentialHelper.TryLoad(config)
+            ?? throw new InvalidOperationException(
+                "FCM configurado pero no se encontraron credenciales Firebase (archivo o Firebase:CredentialsJson).");
+
+        FirebaseApp.Create(new AppOptions { Credential = credential });
     }
 
-    public async Task<bool> SendAsync(string token, string title, string body)
+    public async Task<bool> SendAsync(
+        string token,
+        string title,
+        string body,
+        IReadOnlyDictionary<string, string>? data = null)
     {
+        var payload = data is null
+            ? new Dictionary<string, string>()
+            : new Dictionary<string, string>(data);
+
+        payload["title"] = title;
+        payload["body"] = body;
+
         var message = new Message
         {
             Token = token,
@@ -32,14 +43,38 @@ public class FcmService : IFcmService
             {
                 Title = title,
                 Body = body
+            },
+            Data = payload,
+            Android = new AndroidConfig
+            {
+                Priority = Priority.High,
+                Notification = new AndroidNotification
+                {
+                    ChannelId = AndroidChannelId,
+                    DefaultSound = true
+                }
+            },
+            Apns = new ApnsConfig
+            {
+                Aps = new Aps
+                {
+                    Sound = "default",
+                    ContentAvailable = true
+                }
             }
         };
 
         try
         {
             var result = await FirebaseMessaging.DefaultInstance.SendAsync(message);
-            _logger.LogInformation("Notificación enviada. MessageId: {MessageId}", result);
+            _logger.LogInformation("Notificación FCM enviada. MessageId: {MessageId}", result);
             return true;
+        }
+        catch (FirebaseMessagingException ex) when (
+            ex.MessagingErrorCode is MessagingErrorCode.Unregistered or MessagingErrorCode.InvalidArgument)
+        {
+            _logger.LogWarning(ex, "Token FCM inválido o expirado: {Token}", token);
+            return false;
         }
         catch (FirebaseMessagingException ex)
         {
