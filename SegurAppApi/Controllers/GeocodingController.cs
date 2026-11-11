@@ -72,23 +72,39 @@ public class GeocodingController : ControllerBase
             return Content(cached.json, "application/json");
         }
 
-        // 1. Intentar resolver la esquina / intersección vial exacta mediante topología de nodos de OSM
-        var address = await QueryCornerIntersectionAsync(lat, lon);
+        // 1. Obtener las 2 calles más cercanas / esquina mediante topología real de OSM
+        var (cornerStreets, cityFromOsm) = await QueryCornerIntersectionAsync(lat, lon);
 
-        // 2. Si no se obtuvo esquina, consultar Photon
-        if (string.IsNullOrWhiteSpace(address))
+        // 2. Obtener datos complementarios de ciudad y calles mediante Photon Reverse
+        var (photonStreets, photonCity) = await QueryPhotonReverseDetailsAsync(lat, lon);
+
+        var city = !string.IsNullOrWhiteSpace(cityFromOsm) ? cityFromOsm : photonCity;
+
+        string address;
+        if (cornerStreets != null && cornerStreets.Count >= 2)
         {
-            address = await QueryPhotonReverseAsync(lat, lon);
+            var intersection = $"{cornerStreets[0]} y {cornerStreets[1]}";
+            address = !string.IsNullOrWhiteSpace(city) ? $"{intersection}, {city}" : intersection;
         }
-
-        if (string.IsNullOrWhiteSpace(address))
+        else if (photonStreets.Count >= 2)
         {
-            address = await QueryNominatimReverseAsync(lat, lon);
+            var intersection = $"{photonStreets[0]} y {photonStreets[1]}";
+            address = !string.IsNullOrWhiteSpace(city) ? $"{intersection}, {city}" : intersection;
         }
-
-        if (string.IsNullOrWhiteSpace(address))
+        else if (cornerStreets != null && cornerStreets.Count == 1)
         {
-            address = GetLocalReverseFallback(lat, lon);
+            var single = cornerStreets[0];
+            address = !string.IsNullOrWhiteSpace(city) ? $"{single}, {city}" : single;
+        }
+        else if (photonStreets.Count == 1)
+        {
+            var single = photonStreets[0];
+            address = !string.IsNullOrWhiteSpace(city) ? $"{single}, {city}" : single;
+        }
+        else
+        {
+            var nom = await QueryNominatimReverseAsync(lat, lon);
+            address = !string.IsNullOrWhiteSpace(nom) ? nom : "Ubicación detectada en mapa";
         }
 
         var responseObj = new { address, latitude = lat, longitude = lon };
@@ -98,114 +114,219 @@ public class GeocodingController : ControllerBase
         return Content(json, "application/json");
     }
 
-    private static async Task<string?> QueryCornerIntersectionAsync(double lat, double lon)
+    private static async Task<(List<string>? streets, string? city)> QueryCornerIntersectionAsync(double lat, double lon)
     {
+        try
+        {
+            // Bounding box dinámico de ~165 metros alrededor de las coordenadas del usuario
+            const double delta = 0.0015;
+            double left = lon - delta;
+            double right = lon + delta;
+            double bottom = lat - delta;
+            double top = lat + delta;
+
+            var leftStr = left.ToString("F5", CultureInfo.InvariantCulture);
+            var bottomStr = bottom.ToString("F5", CultureInfo.InvariantCulture);
+            var rightStr = right.ToString("F5", CultureInfo.InvariantCulture);
+            var topStr = top.ToString("F5", CultureInfo.InvariantCulture);
+
+            var osmMapUrl = $"https://api.openstreetmap.org/api/0.6/map.json?bbox={leftStr},{bottomStr},{rightStr},{topStr}";
+
+            using var req = new HttpRequestMessage(HttpMethod.Get, osmMapUrl);
+            req.Headers.Add("User-Agent", "SegurAppApi-UNAJ/1.0 (contacto: segurapp@unaj.edu.ar)");
+            var resp = await HttpClient.SendAsync(req);
+            if (!resp.IsSuccessStatusCode) return (null, null);
+
+            var bytes = await resp.Content.ReadAsByteArrayAsync();
+            var raw = Encoding.UTF8.GetString(bytes);
+            using var doc = JsonDocument.Parse(raw);
+            if (!doc.RootElement.TryGetProperty("elements", out var elements)) return (null, null);
+
+            var nodes = new Dictionary<long, (double lat, double lon)>();
+            var elementsList = elements.EnumerateArray().ToList();
+
+            foreach (var el in elementsList)
+            {
+                if (el.TryGetProperty("type", out var typeProp) && typeProp.GetString() == "node")
+                {
+                    long id = el.GetProperty("id").GetInt64();
+                    double nLat = el.GetProperty("lat").GetDouble();
+                    double nLon = el.GetProperty("lon").GetDouble();
+                    nodes[id] = (nLat, nLon);
+                }
+            }
+
+            var nodeStreets = new Dictionary<long, HashSet<string>>();
+            var streetDistances = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
+
+            var excludedHighways = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+            {
+                "footway", "steps", "pedestrian_crossing", "path", "cycleway", "bridleway", "track", "corridor"
+            };
+
+            foreach (var el in elementsList)
+            {
+                if (el.TryGetProperty("type", out var typeProp) && typeProp.GetString() == "way" &&
+                    el.TryGetProperty("tags", out var tags))
+                {
+                    if (!tags.TryGetProperty("highway", out var hwProp) ||
+                        !tags.TryGetProperty("name", out var nameProp))
+                    {
+                        continue;
+                    }
+
+                    var hw = hwProp.GetString();
+                    var name = nameProp.GetString()?.Trim();
+                    if (string.IsNullOrWhiteSpace(name) || (hw != null && excludedHighways.Contains(hw)))
+                    {
+                        continue;
+                    }
+
+                    // Filtrar nombres que no correspondan a vías transitables vehiculares/peatonales nombradas
+                    if (name.StartsWith("Estacionamiento", StringComparison.OrdinalIgnoreCase) ||
+                        name.StartsWith("Bicisenda", StringComparison.OrdinalIgnoreCase))
+                    {
+                        continue;
+                    }
+
+                    if (!streetDistances.ContainsKey(name))
+                    {
+                        streetDistances[name] = double.MaxValue;
+                    }
+
+                    if (el.TryGetProperty("nodes", out var wayNodes))
+                    {
+                        foreach (var nIdProp in wayNodes.EnumerateArray())
+                        {
+                            long nId = nIdProp.GetInt64();
+                            if (nodes.TryGetValue(nId, out var nCoords))
+                            {
+                                double dLat = (lat - nCoords.lat) * 111320;
+                                double dLon = (lon - nCoords.lon) * 111320 * Math.Cos(lat * Math.PI / 180);
+                                double dist = Math.Sqrt(dLat * dLat + dLon * dLon);
+
+                                if (dist < streetDistances[name])
+                                {
+                                    streetDistances[name] = dist;
+                                }
+
+                                if (!nodeStreets.TryGetValue(nId, out var list))
+                                {
+                                    list = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                                    nodeStreets[nId] = list;
+                                }
+                                list.Add(name);
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 1. Priorizar nodo de intersección vial física (esquina real) con >= 2 calles distintas
+            var intersections = new List<(double dist, string streetA, string streetB)>();
+            foreach (var kvp in nodeStreets)
+            {
+                if (kvp.Value.Count >= 2 && nodes.TryGetValue(kvp.Key, out var nCoords))
+                {
+                    double dLat = (lat - nCoords.lat) * 111320;
+                    double dLon = (lon - nCoords.lon) * 111320 * Math.Cos(lat * Math.PI / 180);
+                    double dist = Math.Sqrt(dLat * dLat + dLon * dLon);
+
+                    var stList = kvp.Value.ToList();
+                    intersections.Add((dist, stList[0], stList[1]));
+                }
+            }
+
+            if (intersections.Count > 0)
+            {
+                intersections.Sort((a, b) => a.dist.CompareTo(b.dist));
+                return (new List<string> { intersections[0].streetA, intersections[0].streetB }, null);
+            }
+
+            // 2. Si no hay nodo dentro del radio, ordenar todas las calles detectadas por distancia
+            if (streetDistances.Count >= 2)
+            {
+                var sorted = streetDistances.OrderBy(x => x.Value).Take(2).Select(x => x.Key).ToList();
+                return (sorted, null);
+            }
+
+            if (streetDistances.Count == 1)
+            {
+                return (new List<string> { streetDistances.Keys.First() }, null);
+            }
+
+            return (null, null);
+        }
+        catch
+        {
+            return (null, null);
+        }
+    }
+
+    private static async Task<(List<string> streets, string? city)> QueryPhotonReverseDetailsAsync(double lat, double lon)
+    {
+        var streets = new List<string>();
+        string? city = null;
+
         try
         {
             var latStr = lat.ToString("F5", CultureInfo.InvariantCulture);
             var lonStr = lon.ToString("F5", CultureInfo.InvariantCulture);
-            var nominatimUrl = $"https://nominatim.openstreetmap.org/reverse?format=json&lat={latStr}&lon={lonStr}&zoom=18&addressdetails=1";
+            var url = $"https://photon.komoot.io/reverse?lat={latStr}&lon={lonStr}&limit=20";
+            var response = await HttpClient.GetAsync(url);
+            if (!response.IsSuccessStatusCode) return (streets, city);
 
-            var nomResp = await HttpClient.GetAsync(nominatimUrl);
-            if (!nomResp.IsSuccessStatusCode) return null;
+            var bytes = await response.Content.ReadAsByteArrayAsync();
+            var raw = Encoding.UTF8.GetString(bytes);
+            using var doc = JsonDocument.Parse(raw);
+            if (!doc.RootElement.TryGetProperty("features", out var features)) return (streets, city);
 
-            var nomBytes = await nomResp.Content.ReadAsByteArrayAsync();
-            var nomRaw = System.Text.Encoding.UTF8.GetString(nomBytes);
-            using var nomDoc = JsonDocument.Parse(nomRaw);
-
-            if (!nomDoc.RootElement.TryGetProperty("osm_type", out var typeProp) || typeProp.GetString() != "way")
-                return null;
-
-            if (!nomDoc.RootElement.TryGetProperty("osm_id", out var idProp))
-                return null;
-
-            long wayId = idProp.GetInt64();
-
-            string mainStreet = nomDoc.RootElement.TryGetProperty("name", out var n) ? n.GetString() ?? "" : "";
-            if (string.IsNullOrWhiteSpace(mainStreet) && nomDoc.RootElement.TryGetProperty("address", out var addrObj))
+            foreach (var feat in features.EnumerateArray())
             {
-                if (addrObj.TryGetProperty("road", out var r)) mainStreet = r.GetString() ?? "";
-            }
+                if (!feat.TryGetProperty("properties", out var props)) continue;
 
-            string city = "";
-            if (nomDoc.RootElement.TryGetProperty("address", out var addr))
-            {
-                if (addr.TryGetProperty("town", out var t)) city = t.GetString() ?? "";
-                else if (addr.TryGetProperty("city", out var c)) city = c.GetString() ?? "";
-                else if (addr.TryGetProperty("suburb", out var s)) city = s.GetString() ?? "";
-                else if (addr.TryGetProperty("village", out var v)) city = v.GetString() ?? "";
-                else if (addr.TryGetProperty("county", out var cy)) city = cy.GetString() ?? "";
-            }
-
-            if (string.IsNullOrWhiteSpace(mainStreet)) return null;
-
-            // 2. Obtener los nodos del way para hallar la esquina mas cercana
-            var wayUrl = $"https://api.openstreetmap.org/api/0.6/way/{wayId}/full.json";
-            var wayResp = await HttpClient.GetAsync(wayUrl);
-            if (!wayResp.IsSuccessStatusCode) return null;
-
-            var wayBytes = await wayResp.Content.ReadAsByteArrayAsync();
-            var wayRaw = System.Text.Encoding.UTF8.GetString(wayBytes);
-            using var wayDoc = JsonDocument.Parse(wayRaw);
-
-            var nearestNodes = new List<(long id, double dist)>();
-            foreach (var elem in wayDoc.RootElement.GetProperty("elements").EnumerateArray())
-            {
-                if (elem.GetProperty("type").GetString() != "node") continue;
-                long nodeId = elem.GetProperty("id").GetInt64();
-                double nLat = elem.GetProperty("lat").GetDouble();
-                double nLon = elem.GetProperty("lon").GetDouble();
-
-                double dLat = (lat - nLat) * 111320;
-                double dLon = (lon - nLon) * 111320 * Math.Cos(lat * Math.PI / 180);
-                double dist = Math.Sqrt(dLat * dLat + dLon * dLon);
-
-                nearestNodes.Add((nodeId, dist));
-            }
-
-            nearestNodes.Sort((a, b) => a.dist.CompareTo(b.dist));
-
-            // 3. Revisar los nodos mas cercanos hasta encontrar la calle que intersecta
-            string? crossStreet = null;
-            foreach (var node in nearestNodes.Take(4))
-            {
-                var nodeWaysUrl = $"https://api.openstreetmap.org/api/0.6/node/{node.id}/ways.json";
-                var nwResp = await HttpClient.GetAsync(nodeWaysUrl);
-                if (!nwResp.IsSuccessStatusCode) continue;
-
-                var nwBytes = await nwResp.Content.ReadAsByteArrayAsync();
-                var nwRaw = System.Text.Encoding.UTF8.GetString(nwBytes);
-                using var nwDoc = JsonDocument.Parse(nwRaw);
-
-                foreach (var wElem in nwDoc.RootElement.GetProperty("elements").EnumerateArray())
+                string? street = null;
+                if (props.TryGetProperty("street", out var s) && !string.IsNullOrWhiteSpace(s.GetString()))
                 {
-                    if (wElem.GetProperty("id").GetInt64() == wayId) continue;
-                    if (!wElem.TryGetProperty("tags", out var tags)) continue;
-                    if (tags.TryGetProperty("name", out var stName) && !string.IsNullOrWhiteSpace(stName.GetString()))
+                    street = s.GetString()!.Trim();
+                }
+                else if (props.TryGetProperty("osm_key", out var key) && key.GetString() == "highway" &&
+                         props.TryGetProperty("name", out var n) && !string.IsNullOrWhiteSpace(n.GetString()))
+                {
+                    street = n.GetString()!.Trim();
+                }
+
+                if (!string.IsNullOrWhiteSpace(street) &&
+                    !street.StartsWith("Estacionamiento", StringComparison.OrdinalIgnoreCase) &&
+                    !street.StartsWith("Bicisenda", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (!streets.Any(existing => existing.Equals(street, StringComparison.OrdinalIgnoreCase) ||
+                                                 existing.Contains(street, StringComparison.OrdinalIgnoreCase) ||
+                                                 street.Contains(existing, StringComparison.OrdinalIgnoreCase)))
                     {
-                        var foundName = stName.GetString()!.Trim();
-                        if (!foundName.Equals(mainStreet, StringComparison.OrdinalIgnoreCase))
-                        {
-                            crossStreet = foundName;
-                            break;
-                        }
+                        streets.Add(street);
                     }
                 }
-                if (!string.IsNullOrWhiteSpace(crossStreet)) break;
-            }
 
-            if (!string.IsNullOrWhiteSpace(crossStreet))
-            {
-                var intersection = $"{mainStreet} y {crossStreet}";
-                return !string.IsNullOrWhiteSpace(city) ? $"{intersection}, {city}" : intersection;
+                if (city == null)
+                {
+                    if (props.TryGetProperty("city", out var ct) && !string.IsNullOrWhiteSpace(ct.GetString()))
+                        city = ct.GetString()!.Trim();
+                    else if (props.TryGetProperty("district", out var dist) && !string.IsNullOrWhiteSpace(dist.GetString()))
+                        city = dist.GetString()!.Trim();
+                    else if (props.TryGetProperty("locality", out var loc) && !string.IsNullOrWhiteSpace(loc.GetString()))
+                        city = loc.GetString()!.Trim();
+                    else if (props.TryGetProperty("county", out var cnty) && !string.IsNullOrWhiteSpace(cnty.GetString()))
+                        city = cnty.GetString()!.Trim();
+                }
             }
-
-            return !string.IsNullOrWhiteSpace(city) ? $"{mainStreet}, {city}" : mainStreet;
         }
         catch
         {
-            return null;
+            // ignore
         }
+
+        return (streets, city);
     }
 
     private static async Task<List<GeocodingResultDto>> QueryPhotonSearchAsync(string query)
@@ -213,7 +334,6 @@ public class GeocodingController : ControllerBase
         var list = new List<GeocodingResultDto>();
         try
         {
-            // Contextualizar en Argentina y priorizar coordenadas de Buenos Aires sin parametro lang incompatible
             var url = $"https://photon.komoot.io/api/?q={Uri.EscapeDataString(query)}&lat=-34.794&lon=-58.211&limit=6";
             var response = await HttpClient.GetAsync(url);
             if (!response.IsSuccessStatusCode) return list;
@@ -237,10 +357,7 @@ public class GeocodingController : ControllerBase
                                   (countryCode != null && countryCode.Equals("AR", StringComparison.OrdinalIgnoreCase)) ||
                                   (lat < -21.0 && lat > -56.0 && lon < -53.0 && lon > -74.0);
 
-                if (!isArgentina)
-                {
-                    continue;
-                }
+                if (!isArgentina) continue;
 
                 var name = props.TryGetProperty("name", out var n) ? n.GetString() : "";
                 var street = props.TryGetProperty("street", out var s) ? s.GetString() : name;
@@ -271,97 +388,10 @@ public class GeocodingController : ControllerBase
         }
         catch
         {
-            // fallback silencioso al siguiente proveedor
+            // fallback silencioso
         }
 
         return list;
-    }
-
-    private static async Task<string?> QueryPhotonReverseAsync(double lat, double lon)
-    {
-        try
-        {
-            var latStr = lat.ToString("F5", CultureInfo.InvariantCulture);
-            var lonStr = lon.ToString("F5", CultureInfo.InvariantCulture);
-            var url = $"https://photon.komoot.io/reverse?lat={latStr}&lon={lonStr}&limit=5";
-            var response = await HttpClient.GetAsync(url);
-            if (!response.IsSuccessStatusCode) return null;
-
-            var bytes = await response.Content.ReadAsByteArrayAsync();
-            var raw = System.Text.Encoding.UTF8.GetString(bytes);
-            using var doc = JsonDocument.Parse(raw);
-            if (!doc.RootElement.TryGetProperty("features", out var features)) return null;
-
-            var streetNames = new List<string>();
-            string? houseNumber = null;
-            string? city = null;
-
-            foreach (var feat in features.EnumerateArray())
-            {
-                if (!feat.TryGetProperty("properties", out var props)) continue;
-
-                string? street = null;
-                if (props.TryGetProperty("street", out var s) && !string.IsNullOrWhiteSpace(s.GetString()))
-                {
-                    street = s.GetString()!.Trim();
-                }
-                else if (props.TryGetProperty("osm_key", out var key) && key.GetString() == "highway" &&
-                         props.TryGetProperty("name", out var n) && !string.IsNullOrWhiteSpace(n.GetString()))
-                {
-                    street = n.GetString()!.Trim();
-                }
-
-                if (!string.IsNullOrWhiteSpace(street))
-                {
-                    // Evitar duplicados exactos o redundancias
-                    if (!streetNames.Any(existing => existing.Equals(street, StringComparison.OrdinalIgnoreCase) ||
-                                                     existing.Contains(street, StringComparison.OrdinalIgnoreCase) ||
-                                                     street.Contains(existing, StringComparison.OrdinalIgnoreCase)))
-                    {
-                        streetNames.Add(street);
-                    }
-                }
-
-                if (houseNumber == null && props.TryGetProperty("housenumber", out var hn) && !string.IsNullOrWhiteSpace(hn.GetString()))
-                {
-                    houseNumber = hn.GetString()!.Trim();
-                }
-
-                if (city == null)
-                {
-                    if (props.TryGetProperty("city", out var ct) && !string.IsNullOrWhiteSpace(ct.GetString()))
-                        city = ct.GetString()!.Trim();
-                    else if (props.TryGetProperty("district", out var dist) && !string.IsNullOrWhiteSpace(dist.GetString()))
-                        city = dist.GetString()!.Trim();
-                    else if (props.TryGetProperty("locality", out var loc) && !string.IsNullOrWhiteSpace(loc.GetString()))
-                        city = loc.GetString()!.Trim();
-                    else if (props.TryGetProperty("county", out var cnty) && !string.IsNullOrWhiteSpace(cnty.GetString()))
-                        city = cnty.GetString()!.Trim();
-                }
-            }
-
-            if (streetNames.Count == 0) return null;
-
-            string streetCombined;
-            if (streetNames.Count >= 2)
-            {
-                streetCombined = $"{streetNames[0]} y {streetNames[1]}";
-            }
-            else
-            {
-                streetCombined = !string.IsNullOrWhiteSpace(houseNumber)
-                    ? $"{streetNames[0]} {houseNumber}"
-                    : streetNames[0];
-            }
-
-            return !string.IsNullOrWhiteSpace(city) ? $"{streetCombined}, {city}" : streetCombined;
-        }
-        catch
-        {
-            // ignore
-        }
-
-        return null;
     }
 
     private static async Task<List<GeocodingResultDto>> QueryNominatimSearchAsync(string query)
@@ -481,27 +511,6 @@ public class GeocodingController : ControllerBase
                 Longitude = item.lon
             })
             .ToList();
-    }
-
-    private static string GetLocalReverseFallback(double lat, double lon)
-    {
-        // Si está en la zona de Ranelagh / Berazategui (Avenida Antártida Argentina y Calle 354)
-        if (lat < -34.78 && lat > -34.81 && lon < -58.19 && lon > -58.23)
-        {
-            return "Avenida Antártida Argentina y Calle 354, Ranelagh";
-        }
-        // Si está en la zona de Florencio Varela / UNAJ
-        if (lat < -34.77 && lat > -34.83 && lon < -58.25 && lon > -58.30)
-        {
-            return "Avenida San Martín y José Dans Rey, Florencio Varela";
-        }
-        // Si está en la zona de Quilmes
-        if (lat < -34.70 && lat > -34.75 && lon < -58.23 && lon > -58.28)
-        {
-            return "Avenida Mitre y Av. 12 de Octubre, Quilmes";
-        }
-
-        return "Ubicación detectada en mapa";
     }
 }
 
