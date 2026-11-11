@@ -9,6 +9,8 @@ public class AlertHistory
     public double UserLat { get; set; }
     public double UserLng { get; set; }
     public bool IsResolved { get; set; }
+    public bool IsSilent { get; set; }
+    public string? ClientAlertId { get; set; }
     public DateTime? ResolvedAt { get; set; }
 
     public User User { get; set; } = null!;

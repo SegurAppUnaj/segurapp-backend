@@ -30,7 +30,14 @@ namespace SegurAppApi.Migrations
 
                     NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<int>("Id"));
 
+                    b.Property<string>("ClientAlertId")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
                     b.Property<bool>("IsResolved")
+                        .HasColumnType("boolean");
+
+                    b.Property<bool>("IsSilent")
                         .HasColumnType("boolean");
 
                     b.Property<int>("KeywordId")
@@ -55,7 +62,7 @@ namespace SegurAppApi.Migrations
 
                     b.HasIndex("KeywordId");
 
-                    b.HasIndex("UserId");
+                    b.HasIndex("UserId", "ClientAlertId");
 
                     b.ToTable("AlertHistories");
                 });
@@ -180,6 +187,62 @@ namespace SegurAppApi.Migrations
                     b.ToTable("PasswordResetTokens");
                 });
 
+            modelBuilder.Entity("SegurAppApi.Entities.SafeZone", b =>
+                {
+                    b.Property<int>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer");
+
+                    NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<int>("Id"));
+
+                    b.Property<string>("AdditionalReference")
+                        .HasMaxLength(250)
+                        .HasColumnType("character varying(250)");
+
+                    b.Property<string>("Address")
+                        .IsRequired()
+                        .HasMaxLength(250)
+                        .HasColumnType("character varying(250)");
+
+                    b.Property<string>("City")
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<double>("Latitude")
+                        .HasColumnType("double precision");
+
+                    b.Property<double>("Longitude")
+                        .HasColumnType("double precision");
+
+                    b.Property<string>("Name")
+                        .IsRequired()
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)");
+
+                    b.Property<int>("RadiusMeters")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("State")
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)");
+
+                    b.Property<string>("StreetNumber")
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)");
+
+                    b.Property<int>("UserId")
+                        .HasColumnType("integer");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("UserId");
+
+                    b.ToTable("SafeZones");
+                });
+
             modelBuilder.Entity("SegurAppApi.Entities.User", b =>
                 {
                     b.Property<int>("Id")
@@ -286,6 +349,17 @@ namespace SegurAppApi.Migrations
                     b.Navigation("User");
                 });
 
+            modelBuilder.Entity("SegurAppApi.Entities.SafeZone", b =>
+                {
+                    b.HasOne("SegurAppApi.Entities.User", "User")
+                        .WithMany("SafeZones")
+                        .HasForeignKey("UserId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("User");
+                });
+
             modelBuilder.Entity("SegurAppApi.Entities.User", b =>
                 {
                     b.Navigation("AlertHistories");
@@ -297,6 +371,8 @@ namespace SegurAppApi.Migrations
                     b.Navigation("Keywords");
 
                     b.Navigation("PasswordResetTokens");
+
+                    b.Navigation("SafeZones");
                 });
 #pragma warning restore 612, 618
         }

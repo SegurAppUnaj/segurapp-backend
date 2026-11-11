@@ -15,6 +15,7 @@ public class SegurAppDbContext : DbContext
     public DbSet<AlertHistory> AlertHistories => Set<AlertHistory>();
     public DbSet<DeviceToken> DeviceTokens => Set<DeviceToken>();
     public DbSet<PasswordResetToken> PasswordResetTokens => Set<PasswordResetToken>();
+    public DbSet<SafeZone> SafeZones => Set<SafeZone>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -60,6 +61,8 @@ public class SegurAppDbContext : DbContext
              .WithMany()
              .HasForeignKey(a => a.KeywordId)
              .OnDelete(DeleteBehavior.NoAction);
+            e.Property(a => a.ClientAlertId).HasMaxLength(64);
+            e.HasIndex(a => new { a.UserId, a.ClientAlertId });
         });
 
         modelBuilder.Entity<DeviceToken>(e =>
@@ -80,6 +83,21 @@ public class SegurAppDbContext : DbContext
              .OnDelete(DeleteBehavior.Cascade);
             e.Property(p => p.Token).HasMaxLength(64).IsRequired();
             e.HasIndex(p => p.Token);
+        });
+
+        modelBuilder.Entity<SafeZone>(e =>
+        {
+            e.HasOne(s => s.User)
+             .WithMany(u => u.SafeZones)
+             .HasForeignKey(s => s.UserId)
+             .OnDelete(DeleteBehavior.Cascade);
+            e.Property(s => s.Name).HasMaxLength(100).IsRequired();
+            e.Property(s => s.Address).HasMaxLength(250).IsRequired();
+            e.Property(s => s.StreetNumber).HasMaxLength(20);
+            e.Property(s => s.City).HasMaxLength(100);
+            e.Property(s => s.State).HasMaxLength(100);
+            e.Property(s => s.AdditionalReference).HasMaxLength(250);
+            e.HasIndex(s => s.UserId);
         });
     }
 }

@@ -13,4 +13,5 @@ public class User
     public ICollection<AlertHistory> AlertHistories { get; set; } = [];
     public ICollection<DeviceToken> DeviceTokens { get; set; } = [];
     public ICollection<PasswordResetToken> PasswordResetTokens { get; set; } = [];
+    public ICollection<SafeZone> SafeZones { get; set; } = [];
 }

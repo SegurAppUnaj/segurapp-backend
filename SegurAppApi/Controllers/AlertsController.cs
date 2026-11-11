@@ -40,6 +40,8 @@ public class AlertsController(SegurAppDbContext db, IFcmService fcmService) : Co
                 a.UserLat,
                 a.UserLng,
                 a.IsResolved,
+                a.IsSilent,
+                clientAlertId = a.ClientAlertId,
                 a.ResolvedAt
             })
             .ToListAsync();
@@ -55,10 +57,52 @@ public class AlertsController(SegurAppDbContext db, IFcmService fcmService) : Co
     {
         var userId = GetUserId();
 
+        // Idempotencia: si ya existe una alerta con el mismo ClientAlertId para este usuario, la retornamos
+        if (!string.IsNullOrWhiteSpace(request.ClientAlertId))
+        {
+            var existingAlert = await db.AlertHistories
+                .AsNoTracking()
+                .Include(a => a.Keyword)
+                .ThenInclude(k => k.Contact)
+                .FirstOrDefaultAsync(a => a.UserId == userId && a.ClientAlertId == request.ClientAlertId);
+
+            if (existingAlert is not null)
+            {
+                var existingContacts = await db.EmergencyContacts
+                    .AsNoTracking()
+                    .Where(c => c.UserId == userId)
+                    .ToListAsync();
+
+                var existingMapUrl = NotificationUrlHelper.BuildMapUrl(existingAlert.UserLat, existingAlert.UserLng);
+                var existingContactMsg =
+                    $"🚨 *SegurAPP - Alerta de emergencia*\n\nNecesito ayuda. Mi ubicación actual: {existingMapUrl}";
+
+                return Ok(new
+                {
+                    alertId = existingAlert.Id,
+                    clientAlertId = existingAlert.ClientAlertId,
+                    isSilent = existingAlert.IsSilent,
+                    contacts = existingContacts.Select(c => new
+                    {
+                        c.Id,
+                        c.Name,
+                        c.Phone,
+                        c.Lat,
+                        c.Lng,
+                        whatsappUrl = NotificationUrlHelper.BuildWhatsAppUrl(c.Phone, existingContactMsg)
+                    }).ToList(),
+                    mapUrl = existingMapUrl,
+                    triggeredAt = existingAlert.Timestamp,
+                    isDuplicate = true
+                });
+            }
+        }
+
         var normalized = KeywordWordNormalizer.Normalize(request.Word);
         if (string.IsNullOrEmpty(normalized))
             return BadRequest(new { message = "La palabra clave no puede estar vacía." });
 
+        // Buscar la keyword para registrar el historial (mantiene el vínculo)
         var keywords = await db.Keywords.AsNoTracking()
             .Include(k => k.Contact)
             .Where(k => k.UserId == userId)
@@ -76,39 +120,55 @@ public class AlertsController(SegurAppDbContext db, IFcmService fcmService) : Co
             Timestamp = DateTime.UtcNow,
             UserLat = request.UserLat,
             UserLng = request.UserLng,
-            IsResolved = false
+            IsResolved = false,
+            IsSilent = request.IsSilent,
+            ClientAlertId = request.ClientAlertId
         };
 
         db.AlertHistories.Add(alert);
         await db.SaveChangesAsync();
 
-        await NotifyUserDevicesAsync(
-            userId,
-            "Alerta activada",
-            "Se registró tu ubicación y se notificó al contacto de emergencia.",
-            new Dictionary<string, string>
-            {
-                ["type"] = "alert_triggered",
-                ["alertId"] = alert.Id.ToString()
-            });
+        // Notificar al dispositivo del usuario solo si NO es silencioso
+        if (!request.IsSilent)
+        {
+            await NotifyUserDevicesAsync(
+                userId,
+                "Alerta activada",
+                "Se registró tu ubicación y se notificó a tus contactos de emergencia.",
+                new Dictionary<string, string>
+                {
+                    ["type"] = "alert_triggered",
+                    ["alertId"] = alert.Id.ToString()
+                });
+        }
+
+        // Obtener TODOS los contactos del usuario para notificación en lote
+        var allContacts = await db.EmergencyContacts
+            .AsNoTracking()
+            .Where(c => c.UserId == userId)
+            .ToListAsync();
 
         var mapUrl = NotificationUrlHelper.BuildMapUrl(request.UserLat, request.UserLng);
         var contactMessage =
             $"🚨 *SegurAPP - Alerta de emergencia*\n\nNecesito ayuda. Mi ubicación actual: {mapUrl}";
-        var whatsappUrl = NotificationUrlHelper.BuildWhatsAppUrl(keyword.Contact.Phone, contactMessage);
+
+        var contactResults = allContacts.Select(contact => new
+        {
+            contact.Id,
+            contact.Name,
+            contact.Phone,
+            contact.Lat,
+            contact.Lng,
+            whatsappUrl = NotificationUrlHelper.BuildWhatsAppUrl(contact.Phone, contactMessage)
+        }).ToList();
 
         return Ok(new
         {
             alertId = alert.Id,
-            contact = new
-            {
-                keyword.Contact.Name,
-                keyword.Contact.Phone,
-                keyword.Contact.Lat,
-                keyword.Contact.Lng
-            },
+            clientAlertId = alert.ClientAlertId,
+            isSilent = alert.IsSilent,
+            contacts = contactResults,
             mapUrl,
-            whatsappUrl,
             triggeredAt = alert.Timestamp
         });
     }
@@ -153,6 +213,19 @@ public class AlertsController(SegurAppDbContext db, IFcmService fcmService) : Co
             $"✅ *SegurAPP*\n\nHola, soy {user.Name}. Te aviso que ya estoy a salvo. Gracias por estar atento/a.";
         var whatsappUrl = NotificationUrlHelper.BuildWhatsAppUrl(alert.Keyword.Contact.Phone, safeMessage);
 
+        var allContacts = await db.EmergencyContacts
+            .AsNoTracking()
+            .Where(c => c.UserId == userId)
+            .ToListAsync();
+
+        var safeContacts = allContacts.Select(c => new
+        {
+            c.Id,
+            c.Name,
+            c.Phone,
+            whatsappUrl = NotificationUrlHelper.BuildWhatsAppUrl(c.Phone, safeMessage)
+        }).ToList();
+
         return Ok(new
         {
             alertId = alert.Id,
@@ -163,6 +236,7 @@ public class AlertsController(SegurAppDbContext db, IFcmService fcmService) : Co
                 alert.Keyword.Contact.Name,
                 alert.Keyword.Contact.Phone
             },
+            contacts = safeContacts,
             whatsappUrl
         });
     }
