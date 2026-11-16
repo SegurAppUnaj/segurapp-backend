@@ -27,3 +27,5 @@ services:
         sync: false
       - key: Cors__Origins
         sync: false
+      - key: Supabase__JwtSecret
+        sync: false
